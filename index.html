@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ko" data-theme="light" data-fs="m">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>세무사 1차 OX</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <span class="pill">오프라인 사용 가능</span>
+    <h1>세무사 1차 OX</h1>
+    <div id="subj" role="tablist" aria-label="과목"></div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <nav id="tabs" aria-label="메뉴">
+    <button data-act="tab" data-tab="solve"><i>◎</i><span>풀기</span></button>
+    <button data-act="tab" data-tab="review"><i>↻</i><span>복습</span></button>
+    <button data-act="tab" data-tab="find"><i>⌕</i><span>찾기</span></button>
+    <button data-act="tab" data-tab="calc"><i>∑</i><span>계산</span></button>
+    <button data-act="tab" data-tab="stats"><i>▤</i><span>기록</span></button>
+  </nav>
+</div>
+<div id="session" hidden></div>
+<div id="sheet" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="data/manifest.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
