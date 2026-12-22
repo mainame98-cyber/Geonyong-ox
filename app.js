@@ -81,7 +81,7 @@ function highlight(text, terms) {
 // ---------- 상태 ----------
 const KEY = 'oxapp.v1';
 const defaults = () => ({ v: 1, rec: {}, star: {}, memo: {}, days: {}, session: null, lastBackup: 0,
-  settings: { theme: 'light', fs: 'm', order: 'seq', grad: 3 },
+  settings: { theme: 'light', fs: 'm', order: 'seq', grad: 3, timer: true, sec: 30 },
   ui: { tab: 'solve', subj: null, ftype: 'ox', book: '' } });
 let S = (() => {
   try { const j = JSON.parse(localStorage.getItem(KEY)); if (j && j.v === 1) { const d = defaults(); return { ...d, ...j, settings: { ...d.settings, ...j.settings }, ui: { ...d.ui, ...j.ui } }; } } catch (e) { /* ignore */ }
@@ -149,6 +149,37 @@ function answer(choice) {
   d.n++; if (ok) d.c++;
   save(); renderSession();
 }
+// ---------- OX 문제 시간 제한 ----------
+const limitMs = () => (S.settings.sec === 10 ? 10 : 30) * 1000;
+let tm = null; // { key, limit, left, end, iv } — 저장하지 않음: 이어 풀면 처음부터
+function stopTimer() { if (tm) clearInterval(tm.iv); tm = null; }
+function syncTimer(it, done) {
+  if (!S.settings.timer || it.type !== 'ox' || done) { stopTimer(); return; }
+  const key = S.session.t + '|' + S.session.idx + '|' + it.id;
+  if (!tm || tm.key !== key) { stopTimer(); const ms = limitMs(); tm = { key, limit: ms, left: ms, end: 0, iv: 0 }; }
+  runTimer();
+}
+function runTimer() {
+  if (!tm) return;
+  clearInterval(tm.iv);
+  if (!document.hidden) { tm.end = Date.now() + tm.left; tm.iv = setInterval(tickTimer, 200); }
+  else tm.end = 0;
+  paintTimer();
+}
+function pauseTimer() { if (!tm || !tm.end) return; clearInterval(tm.iv); tm.left = Math.max(0, tm.end - Date.now()); tm.end = 0; }
+function tickTimer() {
+  tm.left = Math.max(0, tm.end - Date.now());
+  if (tm.left > 0) { paintTimer(); return; }
+  stopTimer(); answer('T'); // 시간 초과 = 오답
+}
+function paintTimer() {
+  const el = $('#session .s-timer'); if (!el || !tm) return;
+  el.classList.toggle('low', tm.left <= (tm.limit > 10000 ? 5000 : 3000));
+  el.querySelector('i').style.width = (tm.left / tm.limit) * 100 + '%';
+  el.querySelector('b').textContent = Math.ceil(tm.left / 1000) + '초';
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseTimer(); else runTimer(); });
+
 function go(delta) {
   const s = S.session; if (!s) return;
   const ni = s.idx + delta;
@@ -158,7 +189,7 @@ function go(delta) {
 }
 function closeSession(clear) {
   if (clear || (S.session && S.session.idx >= S.session.ids.length)) S.session = null;
-  save(true);
+  save(true); stopTimer();
   $('#session').hidden = true; document.body.style.overflow = '';
   render();
 }
@@ -178,7 +209,7 @@ function renderSession() {
   if (!s) { root.hidden = true; return; }
   root.hidden = false; document.body.style.overflow = 'hidden';
   const total = s.ids.length;
-  if (s.idx >= total) return renderSummary(root, s);
+  if (s.idx >= total) { stopTimer(); return renderSummary(root, s); }
   const it = ITEM.get(s.ids[s.idx]);
   const done = s.ans[it.id];
   const r = S.rec[it.id];
@@ -191,7 +222,7 @@ function renderSession() {
     let note = '';
     if (r && r.wrong) note = `오답 목록 · 연속 ${r.streak}/${S.settings.grad}번 맞힘`;
     else if (s.gr && s.gr[it.id] && ok) note = `${S.settings.grad}번 연속 정답 — 오답 목록에서 뺐어요`;
-    body += `<div class="fb ${ok ? 'ok' : 'bad'}">${ok ? '정답입니다' : '오답입니다'} · 정답 ${esc(ans)}${note ? `<small>${esc(note)}</small>` : ''}</div>`;
+    body += `<div class="fb ${ok ? 'ok' : 'bad'}">${ok ? '정답입니다' : done === 'T' ? '시간 초과' : '오답입니다'} · 정답 ${esc(ans)}${note ? `<small>${esc(note)}</small>` : ''}</div>`;
     const e = it.e ? md(it.e) : '<p class="sub">별도 해설이 없는 지문입니다. (원문 해설에 표시가 없는 지문은 옳은 지문입니다.)</p>';
     body += `<div class="exp"><span class="lbl">${it.type === 'calc' ? '풀이' : '해설'}</span>${e}</div>`;
     if (it.chk) body += '<div class="figs">원문 전사에서 일부 글자를 판독하지 못한 문제입니다. 원본과 대조해 보세요.</div>';
@@ -219,8 +250,10 @@ function renderSession() {
       <button class="ic ${starOn ? 'on' : ''}" data-act="star" aria-label="별표">${starOn ? '★' : '☆'}</button>
     </div>
     <div class="s-prog"><i style="width:${(s.idx / total) * 100}%"></i></div>
+    ${S.settings.timer && it.type === 'ox' && !done ? '<div class="s-timer" role="timer"><span><i></i></span><b></b></div>' : ''}
     <div class="s-body">${body}</div>
     <div class="s-foot">${foot}</div>`;
+  syncTimer(it, done);
 }
 
 function renderSummary(root, s) {
@@ -302,6 +335,12 @@ function topUnits(list) {
   return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 6).map(({ it, n }) => `<div class="unit" style="border:0;border-bottom:1px solid var(--line)"><span class="nm">${esc(it.ch)}${it.u && it.u !== it.ch.split(' · ').pop() ? ' › ' + esc(it.u) : ''}</span><span class="badge w">${n}</span></div>`).join('');
 }
 
+function unitRow(label, items, ch, u, type, right) {
+  const { wrong: w, star } = stat(items);
+  const data = `data-ch="${esc(ch)}" data-u="${esc(u)}" data-type="${type}"`;
+  return `<div class="unit-row"><button class="unit" data-act="start-ids" ${data}><span class="nm">${label}</span>${right}</button>${w || star ? `<div class="ubtns">${w ? `<button class="wbtn" data-act="start-wrong" ${data}>오답 ${w} 풀기</button>` : ''}${star ? `<button class="wbtn star" data-act="start-star" ${data}>★ ${star} 풀기</button>` : ''}</div>` : ''}</div>`;
+}
+
 function renderFind() {
   const sj = curSubj(), type = S.ui.ftype, items = listOf(sj, type);
   const books = [...new Set(items.map(book).filter(Boolean))];
@@ -321,12 +360,12 @@ function renderFind() {
   if (!items.length) return html + '<div class="empty">문제가 없습니다.</div></div>';
   for (const [ch, units] of groups) {
     const all = [...units.values()].flat(), st = stat(all);
-    html += `<details><summary><span class="grow">${esc(ch)}</span><span class="badge">${st.solved}/${st.total}</span>${st.wrong ? `<span class="badge w">오답 ${st.wrong}</span>` : ''}</summary>
-      <button class="unit" data-act="start-ids" data-ch="${esc(ch)}" data-u="" data-type="${type}"><span class="nm"><b>이 장 전체 풀기</b></span><span class="sub">${st.total}문제 ›</span></button>`;
+    html += `<details><summary><span class="grow">${esc(ch)}</span><span class="badge">${st.solved}/${st.total}</span>${st.wrong ? `<span class="badge w">오답 ${st.wrong}</span>` : ''}</summary>`;
+    html += unitRow('<b>이 장 전체 풀기</b>', all, ch, '', type, `<span class="sub">${st.total}문제 ›</span>`);
     if (units.size > 1 || [...units.keys()][0] !== ch.split(' · ').pop()) {
       for (const [u, arr] of units) {
         const s2 = stat(arr);
-        html += `<button class="unit" data-act="start-ids" data-ch="${esc(ch)}" data-u="${esc(u)}" data-type="${type}"><span class="nm">${esc(u)}</span>${s2.wrong ? `<span class="badge w">오답 ${s2.wrong}</span>` : ''}<span class="badge">${s2.solved}/${s2.total}</span></button>`;
+        html += unitRow(esc(u), arr, ch, u, type, `<span class="badge">${s2.solved}/${s2.total}</span>`);
       }
     }
     html += '</details>';
@@ -389,7 +428,9 @@ function renderStats() {
     <div class="sub" style="margin:10px 0 4px">글자 크기</div>
     <div class="seg">${[['s', '작게'], ['m', '보통'], ['l', '크게'], ['xl', '아주 크게']].map(([v, t]) => `<button class="${S.settings.fs === v ? 'on' : ''}" data-act="set" data-k="fs" data-v="${v}">${t}</button>`).join('')}</div>
     <div class="sub" style="margin:10px 0 4px">오답 졸업 기준 (연속 정답 횟수)</div>
-    <div class="seg">${[1, 2, 3, 4, 5].map((v) => `<button class="${S.settings.grad === v ? 'on' : ''}" data-act="set" data-k="grad" data-v="${v}">${v}번</button>`).join('')}</div></div>
+    <div class="seg">${[1, 2, 3, 4, 5].map((v) => `<button class="${S.settings.grad === v ? 'on' : ''}" data-act="set" data-k="grad" data-v="${v}">${v}번</button>`).join('')}</div>
+    <div class="sub" style="margin:10px 0 4px">OX 문제당 시간 제한 (시간 초과는 오답)</div>
+    <div class="seg">${[[0, '끄기'], [10, '10초'], [30, '30초']].map(([v, t]) => `<button class="${(S.settings.timer ? S.settings.sec : 0) === v ? 'on' : ''}" data-act="limit" data-v="${v}">${t}</button>`).join('')}</div></div>
     <div class="card"><b>백업 / 복원</b>
     <p class="sub" style="margin:6px 0 10px">기록은 이 기기의 브라우저에만 저장됩니다. 휴대폰과 PC 사이 자동 동기화는 없어요. 기기를 바꾸거나 브라우저 데이터를 지우기 전에 백업하세요.${S.lastBackup ? `<br>마지막 백업: ${new Date(S.lastBackup).toLocaleDateString('ko-KR')}` : ''}</p>
     <div class="row wrap"><button class="btn grow" data-act="export">백업 파일 저장</button><button class="btn grow" data-act="import">백업 불러오기</button></div>
@@ -481,10 +522,23 @@ const ACT = {
   order: (el) => { S.settings.order = el.dataset.v; save(); render(); },
   ftype: (el) => { S.ui.ftype = el.dataset.v; S.ui.book = ''; save(); render(); },
   book: (el) => { S.ui.book = el.dataset.v; save(); render(); },
-  set: (el) => { const v = el.dataset.v; S.settings[el.dataset.k] = el.dataset.k === 'grad' ? +v : v; save(); render(); },
+  set: (el) => { const v = el.dataset.v; const k = el.dataset.k; S.settings[k] = k === 'grad' ? +v : v; save(); render(); },
+  limit: (el) => { const v = +el.dataset.v; S.settings.timer = v > 0; if (v) S.settings.sec = v; save(); render(); },
   'start-all': (el) => { const sj = curSubj(); startSession(listOf(sj, el.dataset.type), `${sj.name} 전체`, el.dataset.type); },
   'goto-find': (el) => { S.ui.ftype = el.dataset.type; S.ui.tab = 'find'; render(); },
   'start-ids': (el) => { const t = el.dataset.type; startSession(unitItems(el.dataset.ch, el.dataset.u, t), el.dataset.u || el.dataset.ch, t); },
+  'start-wrong': (el) => {
+    const { ch, u, type } = el.dataset;
+    let items = unitItems(ch, u, type).filter((it) => S.rec[it.id] && S.rec[it.id].wrong);
+    if (S.settings.order === 'rand') items = shuffle(items);
+    startSession(items, `${u || ch} · 오답`, type, { keepOrder: true });
+  },
+  'start-star': (el) => {
+    const { ch, u, type } = el.dataset;
+    let items = unitItems(ch, u, type).filter((it) => S.star[it.id]);
+    if (S.settings.order === 'rand') items = shuffle(items);
+    startSession(items, `${u || ch} · 별표`, type, { keepOrder: true });
+  },
   'start-hits': () => startSession(lastHits, '검색 결과', S.ui.ftype, { keepOrder: true }),
   'start-hit': (el) => { const i = +el.dataset.i; startSession(lastHits.slice(i), '검색 결과', S.ui.ftype, { keepOrder: true }); },
   review: (el) => {
