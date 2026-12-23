@@ -1,18 +1,38 @@
 'use strict';
-/* 세무사 1차 OX — 오프라인 PWA. 기록은 이 기기의 localStorage 에만 저장됩니다. */
+/* 세무사 1차 OX — 오프라인 PWA. 문제는 파일에서 불러와 이 기기의 IndexedDB 에, 기록은 localStorage 에 저장합니다. */
 
 // ---------- 데이터 로딩 ----------
 const SUBJECTS = {};
-window.registerSubject = (s) => { SUBJECTS[s.id] = s; };
 const ITEM = new Map();
+let BUNDLE = null; // 불러온 문제 파일
 
-function loadScript(src) {
+// 문제 파일 저장소 (IndexedDB). 사이트에는 문제를 올리지 않는다.
+function idb(mode, run) {
   return new Promise((res, rej) => {
-    const el = document.createElement('script');
-    el.src = src; el.onload = res; el.onerror = () => rej(new Error(src));
-    document.head.appendChild(el);
+    const open = indexedDB.open('oxdata', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('kv');
+    open.onerror = () => rej(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('kv', mode), req = run(tx.objectStore('kv'));
+      tx.oncomplete = () => { db.close(); res(req.result); };
+      tx.onabort = () => { db.close(); rej(tx.error); };
+    };
   });
 }
+function importBundle(file) {
+  const fr = new FileReader();
+  fr.onload = async () => {
+    let j;
+    try {
+      j = JSON.parse(fr.result);
+      if (j.app !== 'sema-ox-data' || !j.subjects.length || !j.subjects.every((s) => s.id && s.name && Array.isArray(s.ox) && Array.isArray(s.calc))) throw new Error('형식');
+    } catch (e) { toast('문제 파일이 아니에요.'); return; }
+    try { await idb('readwrite', (st) => st.put(j, 'bundle')); } catch (e) { toast('저장하지 못했어요. 저장 공간을 확인해 주세요.'); return; }
+    save(true); location.reload();
+  };
+  fr.readAsText(file);
+}
+const dataInput = '<input id="datafile" type="file" hidden>';
 
 // ---------- 유틸 ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -24,7 +44,7 @@ const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) {
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200); }
 
 function inline(s) {
-  return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+  return esc(s).replace(/&lt;br\s*\/?&gt;/g, '<br>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(옳지 않은 것|옳지 않은|틀린 것|아닌 것)/g, '<span class="neg">$1</span>')
     .replace(/(옳은 것|맞는 것)/g, '<span class="pos">$1</span>')
     .replace(/(「[^」]+」)/g, '<span class="law">$1</span>');
@@ -71,7 +91,7 @@ function md(src) {
   }
   return out;
 }
-function plain(s) { return String(s || '').replace(/^>\s?/gm, '').replace(/\*\*/g, '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim(); }
+function plain(s) { return String(s || '').replace(/<br\s*\/?>/g, ' ').replace(/^>\s?/gm, '').replace(/\*\*/g, '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim(); }
 function highlight(text, terms) {
   if (!terms.length) return esc(text);
   const re = new RegExp('(' + terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
@@ -104,7 +124,7 @@ function applyTheme() {
 }
 
 // ---------- 조회 ----------
-const subjList = () => (self.SUBJECT_LIST || []).map((m) => SUBJECTS[m.id]).filter((s) => s && (s.ox.length || s.calc.length));
+const subjList = () => ((BUNDLE && BUNDLE.subjects) || []).map((m) => SUBJECTS[m.id]).filter((s) => s && (s.ox.length || s.calc.length));
 const curSubj = () => SUBJECTS[S.ui.subj] || subjList()[0];
 const listOf = (subj, type) => (subj ? subj[type] : []);
 const rec = (id) => S.rec[id];
@@ -276,7 +296,12 @@ function renderSummary(root, s) {
 function render() {
   applyTheme();
   const subs = subjList();
-  if (!subs.length) { $('#main').innerHTML = '<div class="empty">문제 데이터가 없습니다.</div>'; return; }
+  if (!subs.length) {
+    $('#main').innerHTML = `<div class="card"><b>문제 파일을 불러와 주세요</b>
+      <p class="sub" style="margin:8px 0 12px">처음 한 번만 「세무사OX-문제.json」 파일을 선택하면, 이후에는 인터넷 없이 사용할 수 있어요. 파일은 이 기기 밖으로 전송되지 않습니다.</p>
+      <button class="btn pri block" data-act="import-data">문제 파일 선택</button>${dataInput}</div>`;
+    return;
+  }
   if (!SUBJECTS[S.ui.subj]) S.ui.subj = subs[0].id;
   $('#subj').innerHTML = subs.map((s) => `<button class="chip ${s.id === S.ui.subj ? 'on' : ''}" data-act="subj" data-id="${s.id}">${esc(s.name)}</button>`).join('');
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.ui.tab));
@@ -422,6 +447,9 @@ function renderStats() {
   const mx = Math.max(1, ...days.map((d) => d.n));
   html += `<div class="card"><div class="row"><b class="grow">최근 7일</b><span class="sub">연속 학습 ${streak}일</span></div>
     <div class="days">${days.map((d) => `<div><i style="height:${Math.round((d.n / mx) * 44)}px"></i>${d.n || ''}<br>${d.label}</div>`).join('')}</div></div>`;
+  html += `<div class="card"><b>문제 파일</b>
+    <p class="sub" style="margin:6px 0 10px">${BUNDLE.subjects.map((s) => `${esc(s.name)} ${fmt(s.ox.length + s.calc.length)}문제`).join(' · ')}<br>만든 날짜: ${new Date(BUNDLE.made).toLocaleDateString('ko-KR')}</p>
+    <button class="btn block" data-act="import-data">문제 파일 바꾸기</button>${dataInput}</div>`;
   html += `<div class="card"><b>설정</b>
     <div class="sub" style="margin:10px 0 4px">화면 테마</div>
     <div class="seg">${[['light', '라이트'], ['dark', '다크'], ['auto', '자동']].map(([v, t]) => `<button class="${S.settings.theme === v ? 'on' : ''}" data-act="set" data-k="theme" data-v="${v}">${t}</button>`).join('')}</div>
@@ -560,6 +588,7 @@ const ACT = {
   ck: (el) => calcKey(el.dataset.k),
   export: exportData,
   import: () => $('#file').click(),
+  'import-data': () => $('#datafile').click(),
   install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; render(); },
   reset: () => { if (confirm('풀이 기록, 오답, 별표, 메모를 모두 지웁니다. 되돌릴 수 없어요. 계속할까요?') && confirm('정말 지울까요? 백업을 먼저 받아 두는 것을 권합니다.')) { const st = S.settings, ui = S.ui; S = { ...defaults(), settings: st, ui }; save(true); render(); toast('기록을 지웠어요.'); } },
 };
@@ -569,6 +598,7 @@ document.addEventListener('click', (e) => {
   if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el);
 });
 document.addEventListener('change', (e) => { if (e.target.id === 'file' && e.target.files[0]) { importData(e.target.files[0]); e.target.value = ''; } });
+document.addEventListener('change', (e) => { if (e.target.id === 'datafile' && e.target.files[0]) { importBundle(e.target.files[0]); e.target.value = ''; } });
 document.addEventListener('input', (e) => { const id = e.target.dataset && e.target.dataset.memo; if (id) { const v = e.target.value; v ? (S.memo[id] = v) : delete S.memo[id]; save(); } });
 document.addEventListener('keydown', (e) => {
   if (!S.session || $('#session').hidden || /^(TEXTAREA|INPUT)$/.test(e.target.tagName)) return;
@@ -583,14 +613,13 @@ document.addEventListener('keydown', (e) => {
 // ---------- 시작 ----------
 (async function init() {
   applyTheme();
-  try {
-    await Promise.all((self.SUBJECT_LIST || []).map((s) => loadScript(s.file)));
-  } catch (e) { $('#main').innerHTML = '<div class="empty">문제 데이터를 불러오지 못했어요. 인터넷에 연결한 상태로 한 번 열어 주세요.</div>'; return; }
+  try { BUNDLE = await idb('readonly', (st) => st.get('bundle')); } catch (e) { toast('저장된 문제를 읽지 못했어요.'); }
+  for (const s of (BUNDLE && BUNDLE.subjects) || []) SUBJECTS[s.id] = s;
   for (const sj of Object.values(SUBJECTS)) {
     for (const it of sj.ox) { it.type = 'ox'; it.subj = sj.id; ITEM.set(it.id, it); }
     for (const it of sj.calc) { it.type = 'calc'; it.subj = sj.id; ITEM.set(it.id, it); }
   }
-  if (S.session && !S.session.ids.every((id) => ITEM.has(id))) S.session.ids = S.session.ids.filter((id) => ITEM.has(id));
+  if (BUNDLE && S.session && !S.session.ids.every((id) => ITEM.has(id))) S.session.ids = S.session.ids.filter((id) => ITEM.has(id));
   if (S.session && S.session.idx >= S.session.ids.length) S.session = null;
   render();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();

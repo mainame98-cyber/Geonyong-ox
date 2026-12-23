@@ -1,11 +1,9 @@
-/* 오프라인 캐시: 앱 파일과 문제 데이터를 처음 접속할 때 모두 저장합니다.
-   - 문제 데이터(data/): 캐시 우선 (빠르고 오프라인 OK, 데이터가 바뀌면 캐시 이름이 바뀌어 새로 받음)
+/* 오프라인 캐시: 앱 파일을 처음 접속할 때 모두 저장합니다. 문제는 여기서 다루지 않습니다(기기에 파일로 불러옴).
+   - 글꼴(fonts/): 캐시 우선
    - 그 외 앱 파일: 인터넷이 되면 최신 파일, 안 되면 저장된 파일 */
-importScripts('data/manifest.js');
-const CACHE = 'ox-' + self.DATA_VERSION;
+const CACHE = 'ox-app-2';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'data/manifest.js', 'fonts/PretendardVariable.woff2']
-  .concat((self.SUBJECT_LIST || []).map((s) => s.file));
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'fonts/PretendardVariable.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -16,12 +14,12 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  const isData = /\/(data|fonts)\//.test(new URL(req.url).pathname);
+  const isFont = /\/fonts\//.test(new URL(req.url).pathname);
   const fromCache = () => caches.match(req, { ignoreSearch: true }).then((h) => h || caches.match('index.html'));
   const fromNet = () => fetch(req).then((res) => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
     return res;
   });
-  if (isData) e.respondWith(caches.match(req, { ignoreSearch: true }).then((h) => h || fromNet().catch(fromCache)));
+  if (isFont) e.respondWith(caches.match(req, { ignoreSearch: true }).then((h) => h || fromNet().catch(fromCache)));
   else e.respondWith(Promise.race([fromNet(), new Promise((_, rej) => setTimeout(rej, 4000))]).catch(fromCache));
 });
